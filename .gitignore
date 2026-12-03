@@ -1,0 +1,7 @@
+# dev-only, never committed
+out/
+*.tar.gz
+*.log
+shots.mjs
+playtest.mjs
+aiobs.mjs
