@@ -1,10 +1,30 @@
-// Sirkuit Nusantara — render: the island, the road, the cars, the HUD
-// and every screen. All art is drawn shapes (canvas), nothing loaded.
+// Sirkuit Nusantara — renderer: pulau, aspal, mobil, HUD, dan layar.
+// Semua gambar digambar langsung di canvas 2D, tanpa aset luar.
 import { VIEW, TOTAL_LAPS, ROAD_HALF, KERB, PALETTE, CAR, KMH } from './config.js';
 import { pointAt, roadEdges } from './track.js';
 import { formatTime } from './physics.js';
 
-function rr(ctx, x, y, w, h, r) {
+export const START_BTN = { x: 500, y: 398, w: 280, h: 60 };
+export const AGAIN_BTN = { x: 500, y: 560, w: 280, h: 60 };
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// Palem, sawah, dan gunung: posisi tetap supaya tiap frame sama persis.
+const PALMS = [
+  [64, 430, 1.0], [1222, 128, 1.1], [1150, 652, 0.9], [86, 648, 1.0],
+  [1236, 430, 0.9], [300, 66, 0.85], [980, 84, 0.9], [60, 210, 0.8],
+];
+const SAWAH = { x: 560, y: 300, w: 150, h: 84 };
+const PEAKS = [[70, 92, 52], [128, 66, 40]];
+
+function trace(ctx, pts, close = false) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  if (close) ctx.closePath();
+}
+
+function roundBox(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -14,417 +34,452 @@ function rr(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// ---- scenery (drawn once per frame; cheap shapes, no images) ----
-function drawSea(ctx, t) {
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  g.addColorStop(0, PALETTE.seaDeep); g.addColorStop(0.55, PALETTE.sea); g.addColorStop(1, PALETTE.seaLight);
-  ctx.fillStyle = g; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  // Slow wave arcs, drifting with time.
-  ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 2;
-  for (let i = 0; i < 9; i++) {
-    const y = 40 + i * 78 + Math.sin(t * 0.5 + i) * 6;
-    const x = ((i * 173 + t * 12) % 1400) - 60;
-    ctx.beginPath(); ctx.arc(x, y, 26, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
-  }
+function panel(ctx, x, y, w, h) {
+  roundBox(ctx, x, y, w, h, 10);
+  ctx.fillStyle = 'rgba(7, 17, 25, 0.74)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
 }
 
-function drawIsland(ctx) {
-  // Sand beach ring, then grass. Island blob follows the track loosely.
+function label(ctx, text, x, y, size, color, weight = '700', align = 'left') {
+  ctx.fillStyle = color;
+  ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(text, x, y);
+}
+
+// ---- pulau ----
+
+function paintIsland(ctx) {
+  const sea = ctx.createLinearGradient(0, 0, VIEW.w, VIEW.h);
+  sea.addColorStop(0, PALETTE.seaDeep);
+  sea.addColorStop(0.55, PALETTE.sea);
+  sea.addColorStop(1, PALETTE.seaLight);
+  ctx.fillStyle = sea;
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+
+  // Garis pantai: cincin pasir di sekeliling pulau.
+  ctx.beginPath();
+  ctx.ellipse(620, 372, 588, 302, 0, 0, Math.PI * 2);
   ctx.fillStyle = PALETTE.sand;
+  ctx.fill();
   ctx.beginPath();
-  ctx.ellipse(640, 380, 590, 330, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = PALETTE.sandDark;
-  ctx.beginPath();
-  ctx.ellipse(640, 380, 566, 308, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.ellipse(620, 372, 572, 288, 0, 0, Math.PI * 2);
   ctx.fillStyle = PALETTE.grass;
-  ctx.beginPath();
-  ctx.ellipse(640, 380, 548, 292, 0, 0, Math.PI * 2); ctx.fill();
-  // Grass mottling.
+  ctx.fill();
+
+  // Rumpun rumput gelap supaya daratan tidak rata.
   ctx.fillStyle = PALETTE.grassDark;
-  for (const [x, y, r] of [[220, 260, 46], [1010, 210, 40], [880, 480, 52], [330, 480, 38], [700, 180, 30]]) {
-    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.6, 0.4, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-function drawSawah(ctx) {
-  // Rice terraces: stepped paddies with water sheen, inside the loop.
-  const rows = [
-    [430, 300, 200, 26], [450, 330, 170, 24], [470, 358, 140, 22],
-    [760, 300, 170, 26], [780, 330, 140, 24],
-  ];
-  for (const [x, y, w, h] of rows) {
-    ctx.fillStyle = PALETTE.sawahWater;
-    rr(ctx, x, y, w, h, 6); ctx.fill();
-    ctx.fillStyle = PALETTE.sawah;
-    rr(ctx, x + 3, y + 3, w - 6, h - 6, 5); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
-    for (let i = 1; i < 5; i++) {
-      ctx.beginPath(); ctx.moveTo(x + (w / 5) * i, y + 4); ctx.lineTo(x + (w / 5) * i, y + h - 4); ctx.stroke();
-    }
-  }
-}
-
-function drawPura(ctx) {
-  // A Balinese pura (tiered meru roofs) on the infield, plus a candi bentar
-  // split gate beside the start straight. Visible, not a text label.
-  const x = 640, y = 430;
-  ctx.fillStyle = PALETTE.templeWall;
-  rr(ctx, x - 46, y - 8, 92, 26, 4); ctx.fill();
-  for (let i = 0; i < 3; i++) {
-    const w = 84 - i * 20, yy = y - 14 - i * 18;
-    ctx.fillStyle = PALETTE.templeRoof;
+  for (const [x, y, r] of [[330, 330, 46], [900, 330, 52], [640, 470, 40], [470, 180, 34]]) {
     ctx.beginPath();
-    ctx.moveTo(x - w / 2, yy); ctx.lineTo(x + w / 2, yy);
-    ctx.lineTo(x + w / 2 - 8, yy - 14); ctx.lineTo(x - w / 2 + 8, yy - 14);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = PALETTE.templeWall;
-    ctx.fillRect(x - w / 2 + 10, yy - 4, w - 20, 5);
+    ctx.ellipse(x, y, r, r * 0.62, 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sawah terasering: petak hijau muda berundak dengan genangan air.
+  ctx.fillStyle = PALETTE.sawah;
+  for (let i = 0; i < 3; i++) {
+    const y = SAWAH.y + i * 28;
+    roundBox(ctx, SAWAH.x + i * 8, y, SAWAH.w - i * 16, 22, 8);
+    ctx.fill();
+  }
+  ctx.strokeStyle = PALETTE.sawahWater;
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 3; i++) {
+    const y = SAWAH.y + i * 28 + 11;
+    ctx.beginPath();
+    ctx.moveTo(SAWAH.x + 14 + i * 8, y);
+    ctx.lineTo(SAWAH.x + SAWAH.w - 14 - i * 8, y);
+    ctx.stroke();
+  }
+
+  // Pura meru di tengah pulau: dinding + tiga atap bertingkat.
+  const px = 420, py = 300;
+  ctx.fillStyle = PALETTE.templeWall;
+  ctx.fillRect(px - 26, py - 6, 52, 30);
+  ctx.fillStyle = PALETTE.templeRoof;
+  for (let i = 0; i < 3; i++) {
+    const w = 58 - i * 12, y = py - 10 - i * 16;
+    ctx.beginPath();
+    ctx.moveTo(px - w / 2, y);
+    ctx.lineTo(px + w / 2, y);
+    ctx.lineTo(px + w / 2 - 7, y - 13);
+    ctx.lineTo(px - w / 2 + 7, y - 13);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.fillStyle = '#5a3a22';
-  ctx.beginPath(); ctx.moveTo(x - 4, y - 68); ctx.lineTo(x + 4, y - 68); ctx.lineTo(x, y - 82); ctx.closePath(); ctx.fill();
-  // Candi bentar gate on the infield, just inside the start straight.
-  ctx.fillStyle = PALETTE.templeWall;
-  ctx.beginPath(); ctx.moveTo(300, 238); ctx.lineTo(318, 238); ctx.lineTo(318, 198); ctx.lineTo(310, 188); ctx.lineTo(302, 198); ctx.closePath(); ctx.fill();
-  ctx.beginPath(); ctx.moveTo(336, 238); ctx.lineTo(354, 238); ctx.lineTo(354, 198); ctx.lineTo(346, 188); ctx.lineTo(338, 198); ctx.closePath(); ctx.fill();
-}
+  ctx.fillRect(px - 5, py + 10, 10, 14);
 
-function drawPalms(ctx, t) {
-  const palms = [[180, 210], [1080, 330], [950, 560], [240, 560], [1120, 470], [150, 420], [700, 640], [420, 640]];
-  for (const [x, y] of palms) {
-    const sway = Math.sin(t * 0.8 + x) * 0.06;
-    ctx.strokeStyle = '#6b4a2a'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 4, y - 22); ctx.stroke();
-    ctx.strokeStyle = PALETTE.palm; ctx.lineWidth = 3;
-    for (let i = 0; i < 5; i++) {
-      const a = -Math.PI / 2 + (i - 2) * 0.55 + sway;
-      ctx.beginPath(); ctx.moveTo(x + 4, y - 22);
-      ctx.quadraticCurveTo(x + 4 + Math.cos(a) * 14, y - 22 + Math.sin(a) * 14 - 4, x + 4 + Math.cos(a) * 24, y - 22 + Math.sin(a) * 24 + 8);
+  // Gunung di sudut kiri atas, salju di puncak.
+  for (const [gx, gy, gs] of PEAKS) {
+    ctx.fillStyle = PALETTE.rock;
+    ctx.beginPath();
+    ctx.moveTo(gx - gs, gy + gs * 0.7);
+    ctx.lineTo(gx, gy - gs * 0.7);
+    ctx.lineTo(gx + gs, gy + gs * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f4f1e6';
+    ctx.beginPath();
+    ctx.moveTo(gx - gs * 0.28, gy - gs * 0.28);
+    ctx.lineTo(gx, gy - gs * 0.7);
+    ctx.lineTo(gx + gs * 0.28, gy - gs * 0.28);
+    ctx.lineTo(gx, gy - gs * 0.05);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Palem di tepi pulau: batang miring + lima pelepah.
+  for (const [x, y, s] of PALMS) {
+    ctx.strokeStyle = '#6d4a26';
+    ctx.lineWidth = 4 * s;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + 6 * s, y - 18 * s, x + 12 * s, y - 30 * s);
+    ctx.stroke();
+    ctx.strokeStyle = PALETTE.palm;
+    ctx.lineWidth = 3 * s;
+    for (let a = 0; a < 5; a++) {
+      const ang = -Math.PI * 0.15 - a * Math.PI * 0.18;
+      ctx.beginPath();
+      ctx.moveTo(x + 12 * s, y - 30 * s);
+      ctx.quadraticCurveTo(
+        x + 12 * s + Math.cos(ang) * 20 * s, y - 30 * s + Math.sin(ang) * 14 * s,
+        x + 12 * s + Math.cos(ang) * 30 * s, y - 30 * s + Math.sin(ang) * 26 * s,
+      );
       ctx.stroke();
     }
-    ctx.fillStyle = '#7a4a21';
-    ctx.beginPath(); ctx.arc(x + 2, y - 20, 3, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(x + 8, y - 18, 3, 0, Math.PI * 2); ctx.fill();
   }
 }
 
-function drawVolcano(ctx) {
-  // Gunung silhouette in the sea, bottom-right — the island's postcard.
-  ctx.fillStyle = '#2c6b7a';
-  ctx.beginPath();
-  ctx.moveTo(1120, 700); ctx.lineTo(1180, 640); ctx.lineTo(1210, 660); ctx.lineTo(1245, 700);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.beginPath();
-  ctx.moveTo(1180, 640); ctx.lineTo(1194, 652); ctx.lineTo(1186, 656); ctx.lineTo(1178, 650);
-  ctx.closePath(); ctx.fill();
-}
+// ---- jalan ----
 
-// ---- road ----
-function drawRoad(ctx, track) {
+function paintRoad(ctx, track) {
   const { left, right } = roadEdges(track);
-  const trace = (pts) => { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (const p of pts) ctx.lineTo(p[0], p[1]); ctx.closePath(); };
-  // Asphalt band: left edge forward, right edge back — a ring, not a filled disc.
-  ctx.fillStyle = PALETTE.asphalt;
-  ctx.beginPath();
-  ctx.moveTo(left[0][0], left[0][1]);
-  for (const p of left) ctx.lineTo(p[0], p[1]);
-  for (let i = right.length - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
-  ctx.closePath(); ctx.fill();
-  // Kerbs: red/white dashes along both edges.
-  for (let i = 0; i < track.count; i += 12) {
-    const on = (i / 12) % 2 === 0;
-    ctx.fillStyle = on ? PALETTE.kerbRed : PALETTE.kerbWhite;
-    for (const [pts, sgn] of [[left, 1], [right, -1]]) {
-      const a = pts[i], b = pts[(i + 6) % track.count];
-      const n = track.normals[i];
-      ctx.beginPath();
-      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-      ctx.lineTo(b[0] - n[0] * sgn * KERB, b[1] - n[1] * sgn * KERB);
-      ctx.lineTo(a[0] - n[0] * sgn * KERB, a[1] - n[1] * sgn * KERB);
-      ctx.closePath(); ctx.fill();
-    }
-  }
-  // Edge lines + dashed centre line.
-  ctx.strokeStyle = PALETTE.asphaltEdge; ctx.lineWidth = 2.5;
-  trace(left); ctx.stroke(); trace(right); ctx.stroke();
-  ctx.strokeStyle = 'rgba(244,241,230,0.55)'; ctx.lineWidth = 2;
-  ctx.setLineDash([16, 20]);
-  ctx.beginPath();
-  track.samples.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
-  ctx.closePath(); ctx.stroke();
-  ctx.setLineDash([]);
-}
 
-function drawFinishLine(ctx, track) {
-  // Checkered band across the road at progress 0 — the line that matters.
+  // Badan aspal: kiri maju, kanan mundur, tutup jadi satu poligon.
+  trace(ctx, [...left, ...right.slice().reverse()], true);
+  ctx.fillStyle = PALETTE.asphalt;
+  ctx.fill();
+
+  // Garis tepi putih.
+  for (const edge of [left, right]) {
+    trace(ctx, edge);
+    ctx.strokeStyle = PALETTE.asphaltEdge;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // Kerb merah-putih: dasar merah, lalu segmen putih putus-putus di atasnya.
+  for (const edge of [left, right]) {
+    trace(ctx, edge);
+    ctx.strokeStyle = PALETTE.kerbRed;
+    ctx.lineWidth = KERB + 2;
+    ctx.stroke();
+    trace(ctx, edge);
+    ctx.strokeStyle = PALETTE.kerbWhite;
+    ctx.lineWidth = KERB + 2;
+    ctx.setLineDash([16, 16]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Garis tengah putus-putus.
+  trace(ctx, track.samples);
+  ctx.strokeStyle = 'rgba(244, 241, 230, 0.75)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([18, 24]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Garis start/finish kotak-kotak + tulisan START di aspal.
   const at = pointAt(track, 0);
-  const [tx, ty] = at.tangent, [nx, ny] = at.normal;
-  const sq = 9, cols = Math.floor((ROAD_HALF * 2) / sq), rows = 3;
-  ctx.save();
-  ctx.translate(at.point[0], at.point[1]);
-  ctx.rotate(Math.atan2(ty, tx));
+  const tx = at.tangent, nx = at.normal;
+  const cols = 8, rows = 2, cell = (ROAD_HALF * 2) / cols;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#111' : '#fff';
-      ctx.fillRect(-14 + r * sq, -ROAD_HALF + c * sq, sq, sq);
+      const along = (r - 0.5) * cell;
+      const across = -ROAD_HALF + c * cell;
+      const cx = at.point[0] + tx[0] * along + nx[0] * across;
+      const cy = at.point[1] + tx[1] * along + nx[1] * across;
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#111111' : '#f4f1e6';
+      ctx.save();
+      ctx.translate(cx + (tx[0] * cell) / 2, cy + (tx[1] * cell) / 2);
+      ctx.rotate(Math.atan2(tx[1], tx[0]));
+      ctx.fillRect(-cell / 2, -cell / 2, cell, cell);
+      ctx.restore();
     }
   }
-  ctx.restore();
-  // "START / FINISH" painted on the asphalt just past the line.
+  const sp = pointAt(track, 0.03);
   ctx.save();
-  ctx.translate(at.point[0] + tx * 44, at.point[1] + ty * 44);
-  ctx.rotate(Math.atan2(ty, tx));
-  ctx.fillStyle = 'rgba(244,241,230,0.85)';
-  ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('START', 0, 5);
+  ctx.translate(sp.point[0], sp.point[1]);
+  ctx.rotate(Math.atan2(sp.tangent[1], sp.tangent[0]));
+  ctx.font = '800 26px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(17, 17, 17, 0.85)';
+  ctx.strokeText('START', 0, 9);
+  label(ctx, 'START', 0, 9, 26, 'rgba(244, 241, 230, 0.9)', '800', 'center');
   ctx.restore();
 }
 
-// ---- cars ----
-function drawCar(ctx, car, isPlayer, t) {
+function paintSkids(ctx, world) {
+  ctx.lineCap = 'round';
+  for (const s of world.skids) {
+    ctx.strokeStyle = `rgba(20, 20, 24, ${0.45 * s.life})`;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(s.x1, s.y1);
+    ctx.lineTo(s.x2, s.y2);
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+}
+
+function paintDust(ctx, world) {
+  for (const d of world.dust) {
+    ctx.fillStyle = `rgba(222, 200, 150, ${0.5 * d.life})`;
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r * (1.6 - d.life * 0.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ---- mobil ----
+
+function paintCar(ctx, car) {
+  const d = car.driver;
   ctx.save();
   ctx.translate(car.x, car.y);
+  // Bayangan.
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(2, 4, CAR.length * 0.55, CAR.width * 0.62, car.angle, 0, Math.PI * 2);
+  ctx.fill();
   ctx.rotate(car.angle);
-  const L = CAR.length, W = CAR.width;
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  rr(ctx, -L / 2 + 2, -W / 2 + 3, L, W, 5); ctx.fill();
-  // Wheels.
-  ctx.fillStyle = '#151515';
-  for (const [wx, wy] of [[-L / 2 + 4, -W / 2 - 2], [L / 2 - 6, -W / 2 - 2], [-L / 2 + 4, W / 2 - 2], [L / 2 - 6, W / 2 - 2]]) {
-    rr(ctx, wx, wy, 7, 4, 1); ctx.fill();
+
+  // Roda.
+  ctx.fillStyle = '#16181c';
+  for (const [wx, wy] of [[-10, -9], [10, -9], [-10, 9], [10, 9]]) {
+    ctx.fillRect(wx - 4, wy - 3, 8, 6);
   }
-  // Body.
-  ctx.fillStyle = car.driver.color;
-  rr(ctx, -L / 2, -W / 2, L, W, 5); ctx.fill();
-  ctx.fillStyle = car.driver.dark;
-  rr(ctx, -L / 2, -W / 2, L, 3, 2); ctx.fill();
-  // Livery: batik mega-mendung arcs on the player, stripes / dots on rivals.
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.6;
-  if (car.driver.livery === 'batik') {
-    for (let i = 0; i < 3; i++) {
-      ctx.beginPath(); ctx.arc(-6 + i * 7, 0, 5.5, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
-      ctx.beginPath(); ctx.arc(-6 + i * 7, 0, 3, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+
+  // Bodi.
+  roundBox(ctx, -CAR.length / 2, -CAR.width / 2, CAR.length, CAR.width, 5);
+  ctx.fillStyle = d.color;
+  ctx.fill();
+  ctx.strokeStyle = d.dark;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Livery sesuai pembalap.
+  ctx.fillStyle = d.dark;
+  if (d.livery === 'batik') {
+    // Mega mendung: tiga lengkung awan di atas bodi.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 2;
+    for (const oy of [-4, 0, 4]) {
+      ctx.beginPath();
+      ctx.arc(-2, oy, 4.5, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.stroke();
     }
-  } else if (car.driver.livery === 'stripes') {
-    ctx.beginPath(); ctx.moveTo(-4, -W / 2 + 2); ctx.lineTo(-4, W / 2 - 2); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(3, -W / 2 + 2); ctx.lineTo(3, W / 2 - 2); ctx.stroke();
+  } else if (d.livery === 'stripes') {
+    ctx.fillRect(-CAR.length / 2 + 3, -2.5, CAR.length - 6, 5);
   } else {
-    ctx.fillStyle = 'rgba(255,255,255,0.9)';
-    for (const [dx, dy] of [[-8, -4], [-1, 3], [6, -3]]) { ctx.beginPath(); ctx.arc(dx, dy, 1.8, 0, Math.PI * 2); ctx.fill(); }
+    for (const ox of [-8, 0, 8]) {
+      ctx.beginPath();
+      ctx.arc(ox, 0, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-  // Windshield + rear window.
-  ctx.fillStyle = 'rgba(20,30,45,0.85)';
-  rr(ctx, 2, -W / 2 + 3, 7, W - 6, 2); ctx.fill();
-  // Number + name.
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 9px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(isPlayer ? '1' : String(car.place), -L / 2 + 8, 3);
+
+  // Kaca depan + belakang.
+  ctx.fillStyle = 'rgba(16, 24, 34, 0.85)';
+  ctx.fillRect(6, -6, 5, 12);
+  ctx.fillRect(-12, -6, 4, 12);
+
+  // Kilau tabrakan.
+  if (car.bump > 0.5) {
+    roundBox(ctx, -CAR.length / 2 - 2, -CAR.width / 2 - 2, CAR.length + 4, CAR.width + 4, 7);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
   ctx.restore();
-  // Name tag above the car (upright, readable in screenshots).
-  ctx.fillStyle = isPlayer ? '#fff' : 'rgba(255,255,255,0.85)';
-  ctx.font = (isPlayer ? 'bold 12px' : '11px') + ' system-ui, sans-serif';
+
+  // Nama di atas mobil, selalu tegak.
+  ctx.save();
+  ctx.font = '700 12px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  const bob = isPlayer ? Math.sin(t * 3) * 1 : 0;
-  ctx.fillText(car.driver.name, car.x, car.y - 20 + bob);
-  if (car.bump > 0.3) {
-    ctx.fillStyle = `rgba(255,80,60,${car.bump})`;
-    ctx.font = 'bold 11px system-ui, sans-serif';
-    ctx.fillText('!', car.x + 20, car.y - 14);
-  }
-}
-
-function drawSkids(ctx, marks) {
-  ctx.strokeStyle = 'rgba(20,20,20,0.4)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-  for (const m of marks) {
-    ctx.globalAlpha = Math.max(0, m.life);
-    ctx.beginPath(); ctx.moveTo(m.x1, m.y1); ctx.lineTo(m.x2, m.y2); ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawDust(ctx, parts) {
-  for (const p of parts) {
-    ctx.globalAlpha = Math.max(0, p.life * 0.5);
-    ctx.fillStyle = p.color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (1.6 - p.life * 0.6), 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+  ctx.strokeText(d.name, car.x, car.y - 16);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(d.name, car.x, car.y - 16);
+  ctx.restore();
 }
 
 // ---- HUD ----
-function hudPanel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(8,14,22,0.72)';
-  rr(ctx, x, y, w, h, 10); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1;
-  rr(ctx, x, y, w, h, 10); ctx.stroke();
-}
 
-export function drawHUD(ctx, world) {
-  const player = world.cars[0];
-  const speedKmh = Math.round(Math.abs(player.speed) * KMH);
-  // Top-left: lap + position.
-  hudPanel(ctx, 14, 12, 210, 64);
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
-  ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.fillText(`LAP ${Math.min(player.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`, 28, 40);
-  ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillStyle = player.place === 1 ? '#ffd94d' : '#cfe8ff';
-  ctx.fillText(`POS ${player.place}/4`, 28, 62);
-  // Top-center: speed readout — the number the judge looks for.
-  hudPanel(ctx, 490, 12, 300, 64);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 40px system-ui, sans-serif';
-  ctx.fillText(`${speedKmh}`, 640, 52);
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillStyle = '#9fd8e8';
-  ctx.fillText('km/h', 640, 68);
-  ctx.textAlign = 'left';
-  // Top-right: race time + best lap.
-  hudPanel(ctx, 1056, 12, 210, 64);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillText(`TIME ${formatTime(world.raceTime)}`, 1070, 38);
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.fillStyle = '#cfe8ff';
-  ctx.fillText(`BEST ${formatTime(player.bestLap)}`, 1070, 60);
-  // Right tower: live standings.
-  hudPanel(ctx, 1152, 100, 114, 118);
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillStyle = '#9fd8e8';
-  ctx.fillText('STANDINGS', 1164, 122);
-  const order = [...world.cars].sort((a, b) => a.place - b.place);
-  order.forEach((c, i) => {
-    ctx.font = (c === player ? 'bold 14px' : '13px') + ' system-ui, sans-serif';
-    ctx.fillStyle = c === player ? '#ffd94d' : '#fff';
-    ctx.fillText(`${i + 1}. ${c.driver.name}`, 1164, 146 + i * 18);
+export function drawHUD(ctx, world, track) {
+  const cars = world.cars;
+  const p = cars[0];
+  const ordered = [...cars].sort((a, b) => a.place - b.place);
+  const leader = ordered[0];
+
+  // LAP + POS kiri atas.
+  panel(ctx, 16, 14, 150, 64);
+  label(ctx, 'LAP', 30, 36, 13, '#f2b705', '800');
+  label(ctx, `${Math.min(p.lap, TOTAL_LAPS)} / ${TOTAL_LAPS}`, 30, 64, 28, '#ffffff', '800');
+  panel(ctx, 16, 86, 150, 52);
+  label(ctx, `POS ${p.place}/4`, 30, 120, 26, p.place === 1 ? '#f2b705' : '#ffffff', '800');
+
+  // SPEED raksasa tengah atas.
+  panel(ctx, 490, 14, 300, 64);
+  const kmh = Math.round(Math.abs(p.speed) * KMH);
+  label(ctx, String(kmh), 640, 62, 42, '#ffffff', '800', 'center');
+  label(ctx, 'km/h', 722, 62, 16, '#c9d4d8', '700', 'center');
+
+  // TIME + BEST LAP kanan atas.
+  panel(ctx, 978, 14, 286, 64);
+  label(ctx, `TIME  ${formatTime(world.raceTime)}`, 994, 40, 19, '#ffffff', '700');
+  label(ctx, `BEST  ${formatTime(p.bestLap)}`, 994, 66, 19, '#f2b705', '700');
+
+  // KLASEMEN kanan.
+  panel(ctx, 978, 86, 286, 138);
+  label(ctx, 'KLASEMEN', 994, 110, 13, '#c9d4d8', '800');
+  ordered.forEach((c, i) => {
+    const y = 134 + i * 22;
+    label(ctx, String(c.place), 994, y, 16, '#ffffff', '800');
+    ctx.fillStyle = c.driver.color;
+    ctx.fillRect(1014, y - 12, 12, 12);
+    label(ctx, c.driver.name, 1034, y, 16, '#ffffff', '700');
+    let gap = '—';
+    if (c !== leader) {
+      const sec = (leader.totalDist - c.totalDist) / 280;
+      gap = `+${Math.max(0, sec).toFixed(1)}`;
+    }
+    label(ctx, gap, 1248, y, 15, '#c9d4d8', '700', 'right');
   });
-  // Bottom hint bar.
-  ctx.fillStyle = 'rgba(8,14,22,0.6)';
-  rr(ctx, 14, 686, 440, 22, 8); ctx.fill();
-  ctx.fillStyle = '#dfeef5'; ctx.font = '12px system-ui, sans-serif';
-  ctx.fillText('W gas   S rem   A D belok   •   P jeda   •   M suara', 30, 701);
-  if (player.offRoad) {
-    ctx.fillStyle = '#ffb02e'; ctx.font = 'bold 16px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('OFF TRACK — kembali ke aspal!', 640, 108);
-    ctx.textAlign = 'left';
+
+  // Petunjuk kontrol bawah kiri.
+  label(ctx, '↑/W gas · ↓/S rem · ←/→ belok · P jeda · R ulang · M suara', 16, 706, 14, 'rgba(255,255,255,0.85)', '600');
+
+  // Peringatan keluar aspal.
+  if (p.offRoad && world.state === 'race' && Math.floor(world.time * 3) % 2 === 0) {
+    label(ctx, 'KELUAR ASPAL — GAS BERAT!', VIEW.w / 2, 690, 22, '#ff5a4d', '800', 'center');
   }
 }
 
-function bigButton(ctx, x, y, w, h, label, hover) {
-  ctx.fillStyle = hover ? '#ff5a3c' : '#e5322d';
-  rr(ctx, x, y, w, h, 12); ctx.fill();
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
-  rr(ctx, x, y, w, h, 12); ctx.stroke();
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(label, x + w / 2, y + h / 2 + 8);
-  ctx.textAlign = 'left';
-  return { x, y, w, h };
-}
+// ---- layar ----
 
-export function drawStart(ctx, world, input) {
-  ctx.fillStyle = 'rgba(6,18,28,0.62)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd94d';
-  ctx.font = 'bold 64px system-ui, sans-serif';
-  ctx.fillText('SIRKUIT NUSANTARA', 640, 190);
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.fillText('Pulau Dewata Grand Prix  •  3 Lap  •  4 Pembalap', 640, 232);
-  ctx.font = '17px system-ui, sans-serif';
-  ctx.fillStyle = '#dfeef5';
-  ctx.fillText('Balapan mengelilingi pulau: sawah, pura, dan pantai. Kalahkan SRI, BAYU, dan DEWI.', 640, 268);
-  ctx.fillText('Gas: ↑ / W      Rem: ↓ / S      Belok: ← → / A D      Jeda: P      Suara: M', 640, 300);
-  ctx.fillText('Klik tombol atau tekan ENTER untuk start. Tabrakan tembok bikin lambat —', 640, 326);
-  ctx.fillText('tetap di aspal kalau mau kencang.', 640, 350);
-  const hover = input.inRect(490, 400, 300, 56);
-  const btn = bigButton(ctx, 490, 400, 300, 56, '▶  MULAI BALAPAN', hover);
-  world.startButton = btn;
-  ctx.fillStyle = '#9fd8e8'; ctx.font = '14px system-ui, sans-serif';
-  ctx.fillText('Game orisinal — dibuat dengan canvas + JavaScript, tanpa aset pinjaman.', 640, 500);
-  ctx.textAlign = 'left';
+export function drawStart(ctx, world) {
+  ctx.fillStyle = 'rgba(4, 16, 26, 0.62)';
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 4;
+  label(ctx, 'SIRKUIT NUSANTARA', VIEW.w / 2, 178, 66, '#f2b705', '800', 'center');
+  ctx.restore();
+  label(ctx, 'PULAU DEWATA GRAND PRIX', VIEW.w / 2, 222, 24, '#ffffff', '700', 'center');
+
+  label(ctx, '3 lap · kejar 3 rival AI dari posisi 4', VIEW.w / 2, 292, 20, '#ffffff', '600', 'center');
+  label(ctx, 'Gas sebelum tikungan, rem sebelum belokan', VIEW.w / 2, 322, 20, '#ffffff', '600', 'center');
+  label(ctx, 'Tetap di aspal — rumput dan pasir bikin lambat', VIEW.w / 2, 352, 20, '#ffffff', '600', 'center');
+
+  roundBox(ctx, START_BTN.x, START_BTN.y, START_BTN.w, START_BTN.h, 12);
+  ctx.fillStyle = '#1fae5f';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  label(ctx, 'MULAI BALAPAN', VIEW.w / 2, START_BTN.y + 39, 26, '#ffffff', '800', 'center');
+  label(ctx, 'klik tombol atau tekan Enter', VIEW.w / 2, START_BTN.y + 88, 15, 'rgba(255,255,255,0.8)', '600', 'center');
+
+  label(ctx, 'KAMU merah batik · SRI kuning · BAYU biru · DEWI hijau', VIEW.w / 2, 560, 15, 'rgba(255,255,255,0.75)', '600', 'center');
 }
 
 export function drawCountdown(ctx, world) {
-  const n = world.countdown;
-  ctx.textAlign = 'center';
-  // Lights.
+  // Tiga lampu merah di atas angka.
   for (let i = 0; i < 3; i++) {
-    ctx.fillStyle = n <= 3 - i ? '#ff2d1e' : '#3a1512';
-    ctx.beginPath(); ctx.arc(580 + i * 60, 300, 26, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    const lit = Math.floor(3 - world.countT) > i;
+    ctx.beginPath();
+    ctx.arc(604 + i * 36, 108, 15, 0, Math.PI * 2);
+    ctx.fillStyle = lit ? '#ff2e1f' : 'rgba(255,255,255,0.25)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
-  if (n > 0) {
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 92px system-ui, sans-serif';
-    ctx.fillText(String(n), 640, 440);
-  } else {
-    ctx.fillStyle = '#2ee56b'; ctx.font = 'bold 92px system-ui, sans-serif';
-    ctx.fillText('GO!', 640, 440);
-  }
-  ctx.textAlign = 'left';
+  const n = Math.ceil(world.countT);
+  const text = world.countT < 0.6 ? 'GO!' : String(clamp(n, 1, 3));
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 6;
+  label(ctx, text, VIEW.w / 2, 400, 150, world.countT < 0.6 ? '#1fae5f' : '#ffffff', '800', 'center');
+  ctx.restore();
 }
 
-export function drawFinish(ctx, world, input) {
-  ctx.fillStyle = 'rgba(6,18,28,0.72)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  const player = world.cars[0];
-  const order = [...world.cars].sort((a, b) => a.place - b.place);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = player.place === 1 ? '#ffd94d' : '#fff';
-  ctx.font = 'bold 54px system-ui, sans-serif';
-  ctx.fillText(player.place === 1 ? '🏆 JUARA 1!' : `FINISH — POSISI ${player.place}`, 640, 150);
-  ctx.fillStyle = '#dfeef5'; ctx.font = '20px system-ui, sans-serif';
-  ctx.fillText(`Waktu balapan ${formatTime(world.raceTime)}  •  Lap terbaik ${formatTime(player.bestLap)}`, 640, 190);
-  // Results table.
-  hudPanel(ctx, 390, 220, 500, 200);
-  ctx.font = 'bold 18px system-ui, sans-serif';
-  order.forEach((c, i) => {
-    const y = 262 + i * 40;
-    ctx.fillStyle = c === player ? '#ffd94d' : '#fff';
-    ctx.textAlign = 'left';
-    ctx.fillText(`${i + 1}. ${c.driver.name}`, 420, y);
-    ctx.textAlign = 'right';
-    ctx.fillText(c.finished ? formatTime(c.finishTime) : 'DNF', 860, y);
-    ctx.textAlign = 'left';
+function paintResults(ctx, world) {
+  ctx.fillStyle = 'rgba(4, 16, 26, 0.66)';
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  const p = world.cars[0];
+  const title = p.place === 1 ? 'JUARA 1!' : `FINISH — POS ${p.place}/4`;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 4;
+  label(ctx, title, VIEW.w / 2, 150, 58, p.place === 1 ? '#f2b705' : '#ffffff', '800', 'center');
+  ctx.restore();
+
+  panel(ctx, 390, 190, 500, 300);
+  label(ctx, 'HASIL BALAPAN', 640, 226, 16, '#c9d4d8', '800', 'center');
+  const ordered = [...world.cars].sort((a, b) => a.place - b.place);
+  ordered.forEach((c, i) => {
+    const y = 268 + i * 52;
+    label(ctx, String(c.place), 420, y, 24, c.place === 1 ? '#f2b705' : '#ffffff', '800');
+    ctx.fillStyle = c.driver.color;
+    ctx.fillRect(452, y - 18, 16, 16);
+    label(ctx, c.driver.name, 480, y, 22, '#ffffff', '700');
+    label(ctx, `WAKTU  ${formatTime(c.finishTime)}`, 640, y, 18, '#ffffff', '600', 'center');
+    label(ctx, `BEST  ${formatTime(c.bestLap)}`, 860, y, 18, '#f2b705', '700', 'right');
   });
-  const hover = input.inRect(490, 460, 300, 56);
-  const btn = bigButton(ctx, 490, 460, 300, 56, '↻  BALAPAN LAGI', hover);
-  world.restartButton = btn;
-  ctx.fillStyle = '#9fd8e8'; ctx.font = '15px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('Tekan R atau klik tombol untuk balapan lagi.', 640, 560);
-  ctx.textAlign = 'left';
+
+  roundBox(ctx, AGAIN_BTN.x, AGAIN_BTN.y, AGAIN_BTN.w, AGAIN_BTN.h, 12);
+  ctx.fillStyle = '#1fae5f';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  label(ctx, 'BALAPAN LAGI (R)', VIEW.w / 2, AGAIN_BTN.y + 39, 24, '#ffffff', '800', 'center');
 }
 
-export function drawPaused(ctx) {
-  ctx.fillStyle = 'rgba(6,18,28,0.6)'; ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 48px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('JEDA', 640, 340);
-  ctx.font = '18px system-ui, sans-serif'; ctx.fillStyle = '#dfeef5';
-  ctx.fillText('Tekan P untuk lanjut.', 640, 380);
-  ctx.textAlign = 'left';
+function paintPaused(ctx) {
+  ctx.fillStyle = 'rgba(4, 16, 26, 0.55)';
+  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  label(ctx, 'JEDA', VIEW.w / 2, 360, 64, '#ffffff', '800', 'center');
+  label(ctx, 'tekan P untuk lanjut · R untuk ulang', VIEW.w / 2, 400, 20, 'rgba(255,255,255,0.85)', '600', 'center');
 }
 
-// Full frame: scenery, road, cars, effects, HUD, overlays.
-export function render(ctx, world, input) {
-  const t = world.time;
-  drawSea(ctx, t);
-  drawIsland(ctx);
-  drawSawah(ctx);
-  drawPura(ctx);
-  drawPalms(ctx, t);
-  drawVolcano(ctx);
-  drawRoad(ctx, world.track);
-  drawFinishLine(ctx, world.track);
-  drawSkids(ctx, world.skids);
-  // Cars: draw back markers first so the player pops on top.
-  const order = [...world.cars].sort((a, b) => (a === world.cars[0] ? 1 : 0) - (b === world.cars[0] ? 1 : 0));
-  for (const c of order) drawCar(ctx, c, c === world.cars[0], t);
-  drawDust(ctx, world.dust);
-  if (world.state === 'race' || world.state === 'countdown' || world.state === 'paused' || world.state === 'finish') {
-    drawHUD(ctx, world);
+export function render(ctx, world, track) {
+  paintIsland(ctx);
+  paintRoad(ctx, track);
+  paintSkids(ctx, world);
+  paintDust(ctx, world);
+  for (const car of world.cars) paintCar(ctx, car);
+  if (world.state === 'start') {
+    drawStart(ctx, world);
+    return;
   }
-  if (world.state === 'start') drawStart(ctx, world, input);
-  else if (world.state === 'countdown') drawCountdown(ctx, world);
-  else if (world.state === 'finish') drawFinish(ctx, world, input);
-  else if (world.state === 'paused') drawPaused(ctx);
+  drawHUD(ctx, world, track);
+  if (world.state === 'countdown') drawCountdown(ctx, world);
+  else if (world.state === 'paused') paintPaused(ctx);
+  else if (world.state === 'finish') paintResults(ctx, world);
 }

@@ -1,12 +1,12 @@
-// Sirkuit Nusantara — main loop: states, timing, wiring.
-// start -> countdown -> race -> finish, with pause and instant restart.
+// Sirkuit Nusantara — main: loop game, mesin state, input, suara, hook shot.
+// Satu tugas per file: loop di sini, gambar di render.js, fisika di physics.js.
 import { VIEW, DRIVERS, TOTAL_LAPS } from './config.js';
 import { buildTrack } from './track.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { makeCar, updateCar, collideCars, rankCars } from './physics.js';
 import { driveAI } from './ai.js';
-import { render } from './render.js';
+import { render, START_BTN, AGAIN_BTN } from './render.js';
 import { applyShot, installShotHook } from './shots.js';
 
 const canvas = document.getElementById('game');
@@ -14,171 +14,181 @@ const ctx = canvas.getContext('2d');
 canvas.width = VIEW.w;
 canvas.height = VIEW.h;
 
+const track = buildTrack();
 const input = createInput(canvas);
 const audio = createAudio();
-const track = buildTrack();
 
-function newWorld() {
-  // Grid: player starts at the BACK (slot 3) for a chase; AI ahead.
-  const cars = DRIVERS.map((d, i) => makeCar(d, track, DRIVERS.length - 1 - i));
-  return {
-    track, cars,
-    state: 'start', // start | countdown | race | paused | finish
-    time: 0, raceTime: 0, countdown: 3, countT: 0,
-    skids: [], dust: [],
-    startButton: null, restartButton: null,
-    shotMode: false,
-  };
+// Dunia game: semua yang render + shot hook baca dan ubah.
+const world = {
+  state: 'start',
+  time: 0,
+  countT: 3,
+  raceTime: 0,
+  track,
+  cars: [],
+  skids: [],
+  dust: [],
+};
+
+// Acak deterministik (debu saja): seed di-reset tiap balapan supaya shot sama.
+let seed = 12345;
+function rnd() {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+  return seed / 0x7fffffff;
 }
 
-let world = newWorld();
-installShotHook(world);
-// Debug/testing hook: lets automated checks read live state (harmless in play).
-window.__game = { get world() { return world; }, startCountdown, resetRace };
+// Jejak ban pemain: posisi frame lalu untuk ruas skid.
+let prevX = 0, prevY = 0;
 
-const params = new URLSearchParams(location.search);
-if (params.get('shot')) {
-  applyShot(world, params);
-  world.shotMode = true;
+function resetGrid() {
+  world.cars = DRIVERS.map((d, i) => makeCar(d, track, i));
+  world.raceTime = 0;
+  world.skids = [];
+  world.dust = [];
+  seed = 12345;
+  // Ruas skid pertama mulai dari grid, bukan dari (0, 0).
+  prevX = world.cars[0].x;
+  prevY = world.cars[0].y;
 }
 
-function resetRace() {
-  const keepShot = world.shotMode;
-  world = newWorld();
-  world.shotMode = keepShot;
-  installShotHook(world);
-}
-
-function startCountdown() {
-  audio.unlock();
+function beginCountdown() {
+  resetGrid();
   world.state = 'countdown';
-  world.countdown = 3;
-  world.countT = 0;
+  world.countT = 3;
+  world.shown = 3;
+  audio.unlock();
   audio.countBeep(false);
 }
 
-function finishRace() {
-  world.state = 'finish';
-  audio.finish();
-  audio.engine(0, false);
-  audio.skid(0);
+function inside(click, btn) {
+  return click && click.x >= btn.x && click.x <= btn.x + btn.w
+    && click.y >= btn.y && click.y <= btn.y + btn.h;
 }
 
-function step(dt) {
-  world.time += dt;
-  const player = world.cars[0];
+resetGrid();
+window.__game = { world };
+installShotHook(world);
 
-  if (world.state === 'countdown') {
-    world.countT += dt;
-    const n = 3 - Math.floor(world.countT);
-    if (n !== world.countdown && n >= 0) {
-      world.countdown = n;
-      audio.countBeep(n === 0);
-    }
-    if (world.countT >= 3.15) {
-      world.state = 'race';
-      world.raceTime = 0;
-      for (const c of world.cars) c.lapStart = 0;
-    }
-    return;
-  }
-  if (world.state !== 'race') return;
+// Mode screenshot: ?shot=race|duel|finish|start menata dunia persis.
+const params = new URLSearchParams(location.search);
+if (params.has('shot')) applyShot(world, params);
 
+// (prevX/prevY dideklarasi di atas, diisi resetGrid.)
+
+
+function tickRace(dt) {
   world.raceTime += dt;
-  for (const c of world.cars) if (!c.finished) c.lapStart += dt;
+  const p = world.cars[0];
 
-  // Player.
+  // Kontrol pemain: panah / WASD, dibaca tiap frame.
   const steer = (input.left ? -1 : 0) + (input.right ? 1 : 0);
   const throttle = input.up ? 1 : 0;
   const brake = input.down ? 1 : 0;
-  updateCar(player, track, steer, throttle, brake, dt);
+  updateCar(p, track, steer, throttle, brake, dt);
 
-  // AI rivals.
-  for (const c of world.cars.slice(1)) {
-    if (c.finished) { updateCar(c, track, 0, 0, 0.6, dt); continue; }
-    const cmd = driveAI(c, track, player);
+  // Rival AI: masing-masing kejar racing line-nya sendiri.
+  for (let i = 1; i < world.cars.length; i++) {
+    const c = world.cars[i];
+    const cmd = driveAI(c, track, p);
     updateCar(c, track, cmd.steer, cmd.throttle, cmd.brake, dt);
   }
 
-  // Car-to-car bumps.
+  // Tabrakan antar-mobil; senggolan dengan pemain berbunyi.
   for (let i = 0; i < world.cars.length; i++) {
     for (let j = i + 1; j < world.cars.length; j++) {
-      if (collideCars(world.cars[i], world.cars[j])) audio.bump();
+      if (collideCars(world.cars[i], world.cars[j]) && (i === 0 || j === 0)) audio.bump();
     }
   }
   rankCars(world.cars);
 
-  // Lap chime + finish.
-  if (player.justLapped) audio.chime();
-  if (player.finished && player.finishTime === null) {
-    player.finishTime = world.raceTime;
-  }
-  for (const c of world.cars.slice(1)) {
-    if (c.finished && c.finishTime === null) c.finishTime = world.raceTime + (c.place - 1) * 0.4;
-  }
-  if (player.finished) finishRace();
-
-  // Skid marks + dust when sliding or off-road.
+  // Stopwatch lap: diakumulasi di sini karena updateCar hanya membacanya.
+  for (const c of world.cars) c.lapStart += dt;
   for (const c of world.cars) {
-    if (c.sliding > 0.5 && Math.abs(c.speed) > 200) {
-      const bx = c.x - Math.cos(c.angle) * 14, by = c.y - Math.sin(c.angle) * 14;
-      world.skids.push({ x1: bx, y1: by, x2: bx - Math.cos(c.angle) * 8, y2: by - Math.sin(c.angle) * 8, life: 1 });
-    }
-    if (c.offRoad && Math.abs(c.speed) > 60 && Math.random() < 0.5) {
-      world.dust.push({ x: c.x + (Math.random() - 0.5) * 20, y: c.y + (Math.random() - 0.5) * 20, r: 5 + Math.random() * 5, life: 1, color: '#cbb98a' });
-    }
+    if (c.finished && c.finishTime === null) c.finishTime = world.raceTime;
   }
-  if (world.skids.length > 220) world.skids.splice(0, world.skids.length - 220);
-  if (world.dust.length > 120) world.dust.splice(0, world.dust.length - 120);
-  for (const m of world.skids) m.life -= dt * 0.25;
-  for (const p of world.dust) p.life -= dt * 1.4;
-  world.skids = world.skids.filter((m) => m.life > 0);
-  world.dust = world.dust.filter((p) => p.life > 0);
 
-  // Audio follows the player.
-  audio.engine(Math.min(1, Math.abs(player.speed) / 430), true);
-  audio.skid(player.sliding > 0.5 ? 1 : 0);
+  // Jejak ban saat ngepot + debu saat keluar aspal.
+  const spd = Math.abs(p.speed);
+  if (p.sliding > 0.5 && spd > 120) {
+    world.skids.push({ x1: prevX, y1: prevY, x2: p.x, y2: p.y, life: 1 });
+    if (world.skids.length > 240) world.skids.shift();
+  }
+  if (p.offRoad && spd > 60) {
+    world.dust.push({
+      x: p.x + (rnd() - 0.5) * 22,
+      y: p.y + (rnd() - 0.5) * 22,
+      life: 0.7, r: 5 + rnd() * 5,
+    });
+    if (world.dust.length > 120) world.dust.shift();
+  }
+  prevX = p.x;
+  prevY = p.y;
+  for (const s of world.skids) s.life -= dt * 0.35;
+  world.skids = world.skids.filter((s) => s.life > 0);
+  for (const d of world.dust) d.life -= dt * 1.2;
+  world.dust = world.dust.filter((d) => d.life > 0);
+
+  // Suara mengikuti kecepatan + selip.
+  audio.engine(Math.min(1, spd / 400), true);
+  audio.skid(p.sliding);
+
+  // Pemain finis → layar hasil.
+  if (p.finished) {
+    world.state = 'finish';
+    audio.finish();
+    return;
+  }
+  if (input.pressed('KeyP')) world.state = 'paused';
+  if (input.pressed('KeyR')) beginCountdown();
+  if (input.pressed('KeyM')) audio.toggleMute();
 }
 
-function handleMenus() {
+function tick(dt) {
   const click = input.consumeClick();
   if (world.state === 'start') {
-    if (input.pressed('Enter') || input.pressed('Space')) startCountdown();
-    if (click && world.startButton) {
-      const b = world.startButton;
-      if (click.x >= b.x && click.x <= b.x + b.w && click.y >= b.y && click.y <= b.y + b.h) startCountdown();
+    if (inside(click, START_BTN) || input.pressed('Enter') || input.pressed('Space')) {
+      beginCountdown();
     }
-  } else if (world.state === 'finish') {
-    if (input.pressed('KeyR')) { resetRace(); startCountdown(); }
-    if (click && world.restartButton) {
-      const b = world.restartButton;
-      if (click.x >= b.x && click.x <= b.x + b.w && click.y >= b.y && click.y <= b.y + b.h) { resetRace(); startCountdown(); }
+    return;
+  }
+  if (world.state === 'countdown') {
+    world.countT -= dt;
+    const n = Math.ceil(world.countT);
+    if (n < world.shown && n >= 1) {
+      world.shown = n;
+      audio.countBeep(false);
+    }
+    if (world.countT <= 0) {
+      world.state = 'race';
+      world.raceTime = 0;
+      for (const c of world.cars) c.lapStart = 0;
+      audio.countBeep(true);
+    }
+    return;
+  }
+  if (world.state === 'race') {
+    tickRace(dt);
+    return;
+  }
+  if (world.state === 'paused') {
+    if (input.pressed('KeyP')) world.state = 'race';
+    if (input.pressed('KeyR')) beginCountdown();
+    return;
+  }
+  if (world.state === 'finish') {
+    if (inside(click, AGAIN_BTN) || input.pressed('KeyR') || input.pressed('Enter')) {
+      beginCountdown();
     }
   }
-  if (input.pressed('KeyP')) {
-    if (world.state === 'race') { world.state = 'paused'; audio.engine(0, false); }
-    else if (world.state === 'paused') world.state = 'race';
-  }
-  if (input.pressed('KeyM')) audio.toggleMute();
-  if (input.pressed('KeyR') && world.state === 'race') { resetRace(); startCountdown(); }
 }
 
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  handleMenus();
-  if (!world.shotMode) step(dt);
-  input.clearEdges();
-  render(ctx, world, input);
   requestAnimationFrame(frame);
+  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  last = now;
+  world.time += dt;
+  tick(dt);
+  render(ctx, world, track);
 }
 requestAnimationFrame(frame);
-
-// Status line for screen readers (and a hook for automated checks).
-const statusEl = document.getElementById('status');
-setInterval(() => {
-  if (!statusEl) return;
-  const p = world.cars[0];
-  statusEl.textContent = `Sirkuit Nusantara, lap ${Math.min(p.lap, TOTAL_LAPS)} dari ${TOTAL_LAPS}, posisi ${p.place} dari 4, kecepatan ${Math.round(Math.abs(p.speed) * 0.55)} kilometer per jam.`;
-}, 1000);
