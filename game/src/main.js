@@ -70,8 +70,12 @@ window.__game = { world };
 installShotHook(world);
 
 // Mode screenshot: ?shot=race|duel|finish|start menata dunia persis.
+// Saat shot aktif, simulasi DIBEKUKAN supaya hasil jepretan deterministik:
+// mobil tetap di posisi yang ditata applyShot, kecepatan + TIME tidak
+// meluruh selama Playwright menunggu sebelum screenshot.
 const params = new URLSearchParams(location.search);
-if (params.has('shot')) applyShot(world, params);
+const shotMode = params.has('shot');
+if (shotMode) applyShot(world, params);
 
 // (prevX/prevY dideklarasi di atas, diisi resetGrid.)
 
@@ -144,6 +148,8 @@ function tickRace(dt) {
 }
 
 function tick(dt) {
+  // Diorama screenshot: jangan jalankan simulasi sama sekali.
+  if (shotMode) return;
   const click = input.consumeClick();
   if (world.state === 'start') {
     if (inside(click, START_BTN) || input.pressed('Enter') || input.pressed('Space')) {
